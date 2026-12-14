@@ -1,12 +1,13 @@
 # Human Copilot
 
+> **Not in active development.** This project is likely incomplete.
+
 A local MCP server that lets an AI coding agent request a human fact, decision,
 or action when it cannot continue autonomously. Answer from a GNOME Shell
 overlay or an explicitly opened terminal panel. Supports checklists, text,
 choices, acknowledgements, optional clipboard images, and multiple agent sessions.
 
-**Status:** Complete for the local desktop workflow. No feature roadmap;
-maintenance is occasional. Linux with Python 3.11+ is required. The overlay is
+Linux with Python 3.11+ is required. The overlay is
 supported on GNOME Shell 50; other Shell versions are unverified. The Python
 runtime uses only the standard library. Zellij is optional.
 
