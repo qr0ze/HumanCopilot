@@ -1,6 +1,6 @@
 # Human Copilot
 
-> **Not in active development.** This project is likely incomplete.
+> This project may be incomplete.
 
 A local MCP server that lets an AI coding agent request a human fact, decision,
 or action when it cannot continue autonomously. Answer from a GNOME Shell
