@@ -2,7 +2,6 @@
 """Install user-owned command/extension links; leave registration disabled."""
 import argparse
 import json
-import os
 from pathlib import Path
 import stat
 import subprocess
