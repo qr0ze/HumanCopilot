@@ -670,11 +670,6 @@ def _verify_release_dir(release_dir: Path, manifest: dict) -> None:
         raise ReleaseError("installed release file set does not match manifest")
 
 
-def _artifact_from_last_build(state_root: Path) -> Path:
-    receipt = _json_read(state_root / "last-build.json")
-    return Path(receipt["artifact_dir"])
-
-
 def _mcp_handshake(server: Path, spool: Path, state: Path | None = None) -> dict:
     env = os.environ.copy()
     env["HC_SPOOL"] = str(spool)
