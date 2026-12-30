@@ -3743,11 +3743,11 @@ def test_idle_selfclose():
         with open(os.path.join(spool, "requests", rid + ".json"), "w") as f:
             json.dump(body, f)
 
-    def panel(instance, idle=0.0, since=None):
+    def panel(instance, since):
         app = object.__new__(tui.CopilotApp)
         app.spool, app.instance = spool, instance
         app.reqs, app.in_modal = [], False
-        app.idle_since = time.time() - (0 if since is None else since)
+        app.idle_since = time.time() - since
         app.idle_exit, app._quit = False, False
         return app
 
