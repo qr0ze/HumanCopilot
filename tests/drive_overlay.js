@@ -15,7 +15,7 @@ import {parseSteps, markNext, markFail, undoLast, currentStep, allResolved,
         monitorPhysicalRect, canonicalTarget, canonicalTargetVector,
         advanceGeometry, remoteLeaseActive,
         placeNearTarget, stackCards, TARGET_GRACE_S, modeHint,
-        choiceAnswer, choiceDisplayText, choiceNeedsScroll, answeredRequestIds,
+        choiceAnswer, choiceDisplayText, choiceNeedsScroll, scrollToShow, answeredRequestIds,
         procStatIdentity, callerProcessState, CALLER_PROCESS_SCHEMA,
         requestExpired, monitorEventRescans, ExpiryBackoff, StatusWriter}
     from '../overlay/copilot-overlay@croze/lib.js';
@@ -1184,6 +1184,14 @@ ok(!choiceNeedsScroll([
        hint: 'A deliberately long consequence remains reachable in the bounded card',
    }))) && choiceNeedsScroll([longChoice, longChoice], 18, 6),
    'choice overflow is explicit for tall sets and narrow wrapped rows');
+ok(scrollToShow(100, 500, 2000, 200, 260) === 100 &&
+   scrollToShow(0, 500, 2000, 900, 960) === 460 &&
+   scrollToShow(900, 500, 2000, 300, 360) === 300,
+   'a scrolled card moves only as far as the current step needs');
+ok(scrollToShow(0, 500, 2000, 600, 1400) === 600 &&
+   scrollToShow(1900, 500, 2000, 1900, 1900) === 1500 &&
+   scrollToShow(80, 500, 300, 80, 80) === 0,
+   'a scrolled card shows the start of a tall step and stays inside its content');
 ok(parseResponse({summary: '1. x', response: {mode: 'ack', options: []}}).mode === 'ack',
    'an explicit ack is what the engine sent, not a derived shape');
 ok(parseResponse({summary: 'legacy prose', response: {mode: 'text', options: []},

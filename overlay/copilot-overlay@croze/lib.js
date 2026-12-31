@@ -1177,6 +1177,17 @@ export function choiceNeedsScroll(options, charsPerLine = 48, visibleLines = 8) 
     return lines > budget;
 }
 
+// The smallest move of a scrolled view that shows `top`..`bottom`. A block
+// taller than the page shows its start. All values are in content pixels.
+export function scrollToShow(value, page, upper, top, bottom) {
+    let next = value;
+    if (bottom > next + page)
+        next = bottom - page;
+    if (top < next)
+        next = top;
+    return Math.max(0, Math.min(next, upper - page));
+}
+
 // ---- targeting (2026-09-04, hcop-453). A request whose ▶ step carries
 // "@{Window · region}" is anchored to THAT window: its card is placed
 // beside it and its frame follows it. Resolution distinguishes exactly one
