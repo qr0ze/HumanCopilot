@@ -106,6 +106,7 @@ import {parseSteps, markNext, markFail, undoLast, currentStep, allResolved,
         targetExpired, targetErrorAnswer, placeNearTarget, stackCards,
         canonicalTargetVector, advanceGeometry, remoteLeaseActive,
         TARGET_GRACE_S, cardBadge, choiceAnswer, choiceDisplayText, choiceNeedsScroll,
+        scrollToShow,
         answeredRequestIds, callerProcessState, requestExpired,
         monitorEventRescans, ExpiryBackoff, StatusWriter}
     from './lib.js';
@@ -140,8 +141,7 @@ const EXPIRY_BACKOFF_S = TICK_S * 15;
 const STATUS_HEARTBEAT_S = TICK_S * 3;
 const OVERLAY_RUNTIME_FILE = 'overlay-runtime.json';
 const TARGET_WATERMARK_FILE = 'generation-watermark.json';
-// A card whose height is not yet measured (first layout) is estimated; the
-// next scan replaces it with the widget's measured height.
+// A card that was never built has no measured height yet and is estimated.
 const EST_CARD_H = 260;
 // Long choice sets remain complete inside this bounded viewport. The card
 // keeps its header and action hint visible while the operator scrolls every
@@ -924,8 +924,9 @@ export default class CopilotOverlayExtension extends Extension {
                     v.unresolvedSince = null;
                     const work = this._workAreaFor(res.window.monitor);
                     plan.frame = spotRect(res.window.frame, spot);
+                    plan.maxH = work.height;
                     plan.rect = placeNearTarget(res.window.frame, OVERLAY_W,
-                        this._cardHeight(v), work, occupied, plan.frame);
+                        this._cardHeight(v, work.height), work, occupied, plan.frame);
                     occupied.push(plan.rect);
                 } else {
                     // no match / ambiguous: say it on a stack card, run the
@@ -958,41 +959,30 @@ export default class CopilotOverlayExtension extends Extension {
                 stack.push({v, plan});
         }
         // the top-middle stack for everything without a placed window target
-        if (stack.length) {
+        const mon = Main.layoutManager.primaryMonitor;
+        const work = this._workAreaFor(mon.index);
+        const placeStack = () => {
             const sizes = stack.map(({v}) => ({width: OVERLAY_W,
-                                               height: this._cardHeight(v)}));
-            const mon = Main.layoutManager.primaryMonitor;
-            const work = this._workAreaFor(mon.index);
+                                               height: this._cardHeight(v, work.height)}));
             const {rects, dropped} = stackCards(work, sizes, occupied);
             // rects is index-aligned with `stack` (null = that card did not
             // fit); the overflow count rides the LAST card that DID fit
             const lastPlaced = rects.reduce((acc, r, i) => r ? i : acc, -1);
             stack.forEach(({v, plan}, i) => {
+                plan.maxH = work.height;
                 plan.rect = rects[i] || null;
                 plan.dropped = dropped && i === lastPlaced ? dropped : 0;
                 plans.set(v.id, plan);
-                if (plan.rect)
-                    occupied.push(plan.rect);
             });
-        }
-        // draw: cards whose content key changed are rebuilt; the rest only
-        // follow their rect. A card with no rect (stack overflow) is NOT
-        // drawn — its count is said on the last placed card, never clipped
-        // silently, and it draws no frame either (a frame for an unreadable
-        // ask would be an invitation with nothing attached).
-        const drawn = new Set();
-        for (const [id, plan] of plans) {
-            if (!plan.rect)
-                continue;
-            drawn.add(id);
-            this._drawCard(this._views.get(id), plan);
-        }
-        for (const id of [...this._cards.keys()]) {
-            if (!drawn.has(id)) {
-                const card = this._cards.get(id);
-                card.box.destroy();
-                this._cards.delete(id);
-            }
+            return sizes;
+        };
+        const sizes = placeStack();
+        this._drawCards(plans);
+        // Building a card measures it. Place the stack again now if that
+        // corrected a height, rather than showing a card that does not fit.
+        if (stack.some(({v}, i) => this._cardHeight(v, work.height) !== sizes[i].height)) {
+            placeStack();
+            this._drawCards(plans);
         }
         // frames for every placed request that has one — targeted windows at
         // the same time, active one pulsing (reduced motion for the rest)
@@ -1007,17 +997,44 @@ export default class CopilotOverlayExtension extends Extension {
         }
     }
 
+    // Draw: cards whose content key changed are rebuilt; the rest only
+    // follow their rect. A card with no rect (stack overflow) is NOT
+    // drawn — its count is said on the last placed card, never clipped
+    // silently, and it draws no frame either (a frame for an unreadable
+    // ask would be an invitation with nothing attached).
+    _drawCards(plans) {
+        const drawn = new Set();
+        for (const [id, plan] of plans) {
+            if (!plan.rect)
+                continue;
+            drawn.add(id);
+            this._drawCard(this._views.get(id), plan);
+        }
+        for (const id of [...this._cards.keys()]) {
+            if (!drawn.has(id)) {
+                this._cards.get(id).box.destroy();
+                this._cards.delete(id);
+            }
+        }
+    }
+
     _instanceOf(v) {
         const key = instanceKey(v.req.instance);
         const number = key ? this._roster.numberOf(key) : 0;
         return {number, entry: number > 0 ? entryFor(number) : null};
     }
 
-    _cardHeight(v) {
-        const card = this._cards.get(v.id);
-        if (card)
-            return card.box.get_preferred_height(OVERLAY_W)[1] || EST_CARD_H;
-        return EST_CARD_H;
+    // What makes a view's card taller or shorter while it is not drawn.
+    _heightState(v) {
+        return `${this._req === v}|${this._settings.get_boolean('glossary-visible')}`;
+    }
+
+    // The height measured when the card was last built. It outlives the card:
+    // a request left out for lack of room must not be estimated again, or it
+    // would be drawn and dropped on every other scan.
+    _cardHeight(v, maxH) {
+        const known = v.cardHeight && v.cardHeightState === this._heightState(v);
+        return Math.min(known ? v.cardHeight : EST_CARD_H, maxH);
     }
 
     _workAreaFor(monIdx) {
@@ -1457,7 +1474,7 @@ export default class CopilotOverlayExtension extends Extension {
                 (v.note || '').trim().length, marks, v.images.length,
                 v.intro.length, v.steps.length,
                 plan.cur ?? -1, plan.entry ? plan.entry.hex : '',
-                plan.number, plan.dropped || 0,
+                plan.number, plan.dropped || 0, plan.maxH,
                 plan.res ? plan.res.status : 'untargeted',
                 v.unresolvedSince !== null
                     ? Math.max(0, Math.ceil(TARGET_GRACE_S -
@@ -1474,20 +1491,55 @@ export default class CopilotOverlayExtension extends Extension {
         const key = this._cardKey(v, plan);
         let card = this._cards.get(v.id);
         if (card && card.key !== key) {
+            if (card.scrolled)
+                v.scrollAt = card.scroll.vadjustment.value;
             card.box.destroy();
             card = null;
             this._cards.delete(v.id);
         }
         if (!card) {
-            const built = this._buildCard(v, plan);
+            let built = this._buildCard(v, plan);
             Main.layoutManager.addTopChrome(built.box);
-            card = {box: built.box, header: built.header, key};
+            v.cardHeight = built.box.get_preferred_height(OVERLAY_W)[1];
+            v.cardHeightState = this._heightState(v);
+            if (v.cardHeight > plan.maxH) {
+                // Taller than the screen: the request itself scrolls between
+                // the header and the hints, which stay in view.
+                built.box.destroy();
+                built = this._buildCard(v, plan, true);
+                Main.layoutManager.addTopChrome(built.box);
+                built.box.set_height(plan.maxH);
+            }
+            card = {box: built.box, header: built.header, scroll: built.scroll, key};
             this._cards.set(v.id, card);
+            if (card.scroll)
+                this._restoreScroll(v, plan, card, built.focus);
         }
         card.box.set_position(plan.rect.x, plan.rect.y);
         // the countdown rides the header label without a rebuild
         if (card.header)
             card.header.set_text(overlayHeader(v.req, undefined, plan.number));
+    }
+
+    // A rebuilt card keeps its place. When the ▶ step, the selected option or
+    // the note entry moved, the view follows it, because the chords act there.
+    _restoreScroll(v, plan, card, focus) {
+        const where = `${plan.cur}|${v.sel}|${this._noteReq === v.id ? this._noteStep : ''}`;
+        const moved = v.scrollFocus !== undefined && v.scrollFocus !== where;
+        const from = v.scrollAt || 0;
+        // The rows have no positions until the new card has been laid out.
+        global.compositor.get_laters().add(Meta.LaterType.IDLE, () => {
+            if (this._cards?.get(v.id) !== card)
+                return GLib.SOURCE_REMOVE;
+            v.scrollFocus = where;
+            card.scrolled = true;
+            const adj = card.scroll.vadjustment;
+            const top = moved && focus.length ? focus[0].get_allocation_box().y1 : from;
+            const bottom = moved && focus.length
+                ? focus[focus.length - 1].get_allocation_box().y2 : from;
+            adj.value = scrollToShow(from, adj.page_size, adj.upper, top, bottom);
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     _headerBox(v, plan) {
@@ -1513,7 +1565,7 @@ export default class CopilotOverlayExtension extends Extension {
         return {line, header};
     }
 
-    _buildCard(v, plan) {
+    _buildCard(v, plan, scrolls = false) {
         const active = this._req === v;
         const accent = plan.entry ? plan.entry.hex : SPOT_COLOR;
         const now = GLib.get_monotonic_time() / 1e6;
@@ -1521,6 +1573,9 @@ export default class CopilotOverlayExtension extends Extension {
             orientation: Clutter.Orientation.VERTICAL,
             reactive: true,                 // a click selects (routes chords)
             width: OVERLAY_W,
+            // Without this the Shell sizes the card as if no line wrapped, and
+            // the last lines are drawn below its background.
+            request_mode: Clutter.RequestMode.HEIGHT_FOR_WIDTH,
             style: 'background-color: rgba(16,20,28,0.92); color: #d7dce3;' +
                    `border: ${active ? '2' : '1'}px solid ` +
                    (plan.entry ? accent : 'rgba(120,180,255,0.55)') + ';' +
@@ -1563,6 +1618,12 @@ export default class CopilotOverlayExtension extends Extension {
                 `+${queued} more from this instance — answer in copilot-tui`,
                 'color: #8a94a2; font-size: 9pt; font-style: italic;'));
 
+        // The request itself. It is the box unless this card has to scroll.
+        const body = scrolls ? new St.BoxLayout({
+            orientation: Clutter.Orientation.VERTICAL, x_expand: true,
+        }) : box;
+        const focus = [];              // the rows a scrolled card keeps in view
+
         // intro is capped so a long preamble can't push the checklist off the
         // screen — but the cut is SHOWN, never silent: a dropped line could be
         // the one that says what to look at
@@ -1570,10 +1631,10 @@ export default class CopilotOverlayExtension extends Extension {
         const SUB_MAX = 6;
         const isChoice = v.mode === 'choice';
         for (let i = 0; i < Math.min(v.intro.length, INTRO_MAX); i++)
-            box.add_child(this._copyRow(v, v.intro[i], v.introCode[i],
+            body.add_child(this._copyRow(v, v.intro[i], v.introCode[i],
                 'color: #aab4c0; font-size: 11.5pt;'));
         if (v.intro.length > INTRO_MAX)
-            box.add_child(this._label(
+            body.add_child(this._label(
                 `… +${v.intro.length - INTRO_MAX} more lines (full text in copilot-tui)`,
                 'color: #8a94a2; font-size: 9pt; font-style: italic;'));
 
@@ -1581,7 +1642,9 @@ export default class CopilotOverlayExtension extends Extension {
             // Keyboard mark-done / submit-answer is the only selection path.
             // The row's button copies its text; pressing the rest of the row
             // must not select an option or switch the active card.
-            const optionBox = new St.BoxLayout({
+            // In a card that already scrolls they join its body: a list with a
+            // scroll of its own would shrink to nothing there.
+            const optionBox = scrolls ? body : new St.BoxLayout({
                 orientation: Clutter.Orientation.VERTICAL,
                 x_expand: true,
             });
@@ -1607,9 +1670,11 @@ export default class CopilotOverlayExtension extends Extension {
                 });
                 row.set_x_expand(true);
                 optionBox.add_child(row);
+                if (sel)
+                    focus.push(row);
             });
-            if (v.options.length) {
-                box.add_child(new St.ScrollView({
+            if (v.options.length && !scrolls) {
+                body.add_child(new St.ScrollView({
                     child: optionBox,
                     hscrollbar_policy: St.PolicyType.NEVER,
                     vscrollbar_policy: St.PolicyType.AUTOMATIC,
@@ -1619,41 +1684,49 @@ export default class CopilotOverlayExtension extends Extension {
                     style: `max-height: ${CHOICE_VIEW_H}px;`,
                 }));
             }
-            if (choiceNeedsScroll(v.options))
-                box.add_child(this._label(
+            if (!scrolls && choiceNeedsScroll(v.options))
+                body.add_child(this._label(
                     `↕ scroll for all ${v.options.length} complete options`,
                     'color: #8a94a2; font-size: 8.5pt; margin-top: 2px;'));
             if (!v.options.length)
-                box.add_child(this._label(
+                body.add_child(this._label(
                     'no options arrived — answer in copilot-tui',
                     'color: #f0a35e;'));
-            if (this._noteReq === v.id && this._noteStep === -1)
-                box.add_child(this._noteEntry(v, null));
-            else if ((v.note || '').trim())
-                box.add_child(this._label(`✎ ${v.note.trim()}`,
+            if (this._noteReq === v.id && this._noteStep === -1) {
+                focus.push(this._noteEntry(v, null));
+                body.add_child(this._entry);
+            } else if ((v.note || '').trim())
+                body.add_child(this._label(`✎ ${v.note.trim()}`,
                     'color: #d3b874; font-size: 11.5pt;'));
         } else {
             for (let i = 0; i < v.steps.length; i++) {
                 const s = v.steps[i];
                 const isCur = i === plan.cur;
                 const glyph = s.done ? '☑' : s.failed ? '✘' : '☐';
-                box.add_child(this._copyRow(v,
+                const row = this._copyRow(v,
                     `${isCur ? '▶' : ' '} ${glyph} ${i + 1}. ${s.text}`,
                     s.copyCode,
                     s.done ? 'color: #6fd08c; margin-top: 4px;'
                            : s.failed ? 'color: #f28b82; margin-top: 4px;'
                            : isCur
                            ? 'color: #e8edf3; font-weight: bold; margin-top: 4px;'
-                           : 'color: #aab4c0; margin-top: 4px;', s.text));
-                if (s.see)
-                    box.add_child(this._copyRow(v, `👁 ${s.see}`, null,
+                           : 'color: #aab4c0; margin-top: 4px;', s.text);
+                body.add_child(row);
+                if (isCur)
+                    focus.push(row);
+                if (s.see) {
+                    const see = this._copyRow(v, `👁 ${s.see}`, null,
                         (isCur ? `color: ${accent}; font-weight: bold;`
                                : 'color: #9c8a4a;') +
-                        'font-size: 11.5pt; margin-left: 18px;', s.see));
+                        'font-size: 11.5pt; margin-left: 18px;', s.see);
+                    body.add_child(see);
+                    if (isCur)
+                        focus.push(see);
+                }
                 if (s.spot) {
                     const where = spotLabel(s.spot);
                     const miss = isCur && plan.res && plan.res.status !== 'unique';
-                    box.add_child(this._label(
+                    body.add_child(this._label(
                         `⌖ ${where}` + (miss ? ` — ${plan.res.status === 'ambiguous'
                                               ? 'several windows match' : 'window not found'}` : ''),
                         (miss ? 'color: #f0a35e;'
@@ -1662,30 +1735,46 @@ export default class CopilotOverlayExtension extends Extension {
                 }
                 const sub = s.sub || [];
                 for (const b of sub.slice(0, SUB_MAX))
-                    box.add_child(this._copyRow(v, b.text, b.copyCode,
+                    body.add_child(this._copyRow(v, b.text, b.copyCode,
                         'color: #9aa6b4; font-size: 9.5pt; margin-left: ' +
                         `${14 + (b.level - 1) * 14}px;`));
                 if (sub.length > SUB_MAX)
-                    box.add_child(this._label(
+                    body.add_child(this._label(
                         `… +${sub.length - SUB_MAX} more lines (full text in copilot-tui)`,
                         'color: #8a94a2; font-size: 9pt; font-style: italic;' +
                         'margin-left: 14px;'));
                 if (this._noteReq === v.id && this._noteStep === i) {
-                    box.add_child(this._noteEntry(v, s));
+                    focus.push(this._noteEntry(v, s));
+                    body.add_child(this._entry);
                 } else if ((s.note || '').trim()) {
-                    box.add_child(this._label(`✎ ${s.note.trim()}`,
+                    body.add_child(this._label(`✎ ${s.note.trim()}`,
                         'color: #d3b874; font-size: 11.5pt; margin-left: 18px;'));
                 }
                 const snips = v.images.filter(img => img.step === i).length;
                 if (snips)
-                    box.add_child(this._label(`📎 ${snips} snip(s)`,
+                    body.add_child(this._label(`📎 ${snips} snip(s)`,
                         'color: #6fa8d0; font-size: 9.5pt; margin-left: 18px;'));
             }
-            if (this._noteReq === v.id && this._noteStep === -1)
-                box.add_child(this._noteEntry(v, null));
-            else if ((v.mode !== 'checklist' || !v.steps.length) && (v.note || '').trim())
-                box.add_child(this._label(`✎ ${v.note.trim()}`,
+            if (this._noteReq === v.id && this._noteStep === -1) {
+                focus.push(this._noteEntry(v, null));
+                body.add_child(this._entry);
+            } else if ((v.mode !== 'checklist' || !v.steps.length) && (v.note || '').trim())
+                body.add_child(this._label(`✎ ${v.note.trim()}`,
                     'color: #d3b874; font-size: 9.5pt;'));
+        }
+        let scroll = null;
+        if (scrolls) {
+            scroll = new St.ScrollView({
+                child: body,
+                hscrollbar_policy: St.PolicyType.NEVER,
+                vscrollbar_policy: St.PolicyType.AUTOMATIC,
+                overlay_scrollbars: true,
+                enable_mouse_scrolling: true,
+                x_expand: true, y_expand: true,
+            });
+            box.add_child(scroll);
+            box.add_child(this._label('↕ scroll for the whole request',
+                'color: #8a94a2; font-size: 8.5pt; margin-top: 2px;'));
         }
         if (v.images.length && !isChoice)
             box.add_child(this._label(
@@ -1723,7 +1812,9 @@ export default class CopilotOverlayExtension extends Extension {
                     'color: #78828e; font-size: 8.5pt; margin-top: 4px;'));
             }
         }
-        return {box, header};
+        // an open note entry is what the operator types into: show that first
+        const typing = focus.filter(row => row === this._entry);
+        return {box, header, scroll, focus: typing.length ? typing : focus};
     }
 
     _noteEntry(v, step) {

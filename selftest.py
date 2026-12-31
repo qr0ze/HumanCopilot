@@ -2484,6 +2484,21 @@ def test_overlay_spotlight_safety():
        and "`max-height: ${CHOICE_VIEW_H}px;`" in source
        and "choiceNeedsScroll(v.options)" in source,
        "tall choice sets have a bounded scroll viewport and an explicit affordance")
+    # A card taller than the work area used to be dropped by stackCards, which
+    # forgot its height, so it was estimated short and drawn again: it blinked.
+    height = source.split("    _cardHeight(v, maxH) {", 1)[-1].split("\n    }\n", 1)[0]
+    draw = source.split("    _drawCard(v, plan) {", 1)[-1].split("\n    }\n", 1)[0]
+    ok("v.cardHeight" in height and "this._cards" not in height
+       and "maxH)" in height
+       and "v.cardHeight = built.box.get_preferred_height(OVERLAY_W)[1];" in draw,
+       "a card's height is remembered while it is not drawn and never exceeds the work area")
+    ok("if (v.cardHeight > plan.maxH) {" in draw
+       and "this._buildCard(v, plan, true)" in draw
+       and "scroll for the whole request" in source
+       and "const optionBox = scrolls ? body : new St.BoxLayout({" in source,
+       "a request taller than the work area scrolls inside its card and says so")
+    ok("request_mode: Clutter.RequestMode.HEIGHT_FOR_WIDTH," in source,
+       "a card's background covers its wrapped lines")
     # hcop-m8n: a complete answer is no longer an actionable card, including
     # after a shell restart; only conclusive PID+boot+start death can reclaim.
     ok("const answerFiles = this._answerFiles();" in source
