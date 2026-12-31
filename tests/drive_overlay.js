@@ -15,7 +15,7 @@ import {parseSteps, markNext, markFail, undoLast, currentStep, allResolved,
         monitorPhysicalRect, canonicalTarget, canonicalTargetVector,
         advanceGeometry, remoteLeaseActive,
         placeNearTarget, stackCards, TARGET_GRACE_S, modeHint,
-        choiceAnswer, choiceDisplayText, choiceNeedsScroll, scrollToShow, answeredRequestIds,
+        choiceAnswer, choiceDisplayText, choiceNeedsScroll, scrollToShow, rememberDroppedScroll, answeredRequestIds,
         procStatIdentity, callerProcessState, CALLER_PROCESS_SCHEMA,
         requestExpired, monitorEventRescans, ExpiryBackoff, StatusWriter}
     from '../overlay/copilot-overlay@croze/lib.js';
@@ -1192,6 +1192,38 @@ ok(scrollToShow(0, 500, 2000, 600, 1400) === 600 &&
    scrollToShow(1900, 500, 2000, 1900, 1900) === 1500 &&
    scrollToShow(80, 500, 300, 80, 80) === 0,
    'a scrolled card shows the start of a tall step and stays inside its content');
+
+// The same long card fits a two-column stack, is displaced in one column,
+// then fits again. Only its own already-laid-out scrolling card has a place
+// worth carrying through that temporary removal.
+const scrollWork = {x: 0, y: 0, width: 240, height: 100};
+const scrollSizes = [{width: 100, height: 20}, {width: 100, height: 100}];
+const scrollWide = stackCards(scrollWork, scrollSizes, [], 10);
+const scrollNarrow = stackCards({...scrollWork, width: 110}, scrollSizes, [], 10);
+const scrollWideAgain = stackCards(scrollWork, scrollSizes, [], 10);
+ok(scrollWide.dropped === 0 && scrollWide.rects[1] !== null &&
+   scrollNarrow.dropped === 1 && scrollNarrow.rects[0] !== null &&
+   scrollNarrow.rects[1] === null &&
+   scrollWideAgain.dropped === 0 && scrollWideAgain.rects[1] !== null,
+   'a long card can leave and rejoin the same stack as its columns change');
+const scrollView = {scrollAt: 12};
+const droppedScrollCard = {view: scrollView, scrolled: true,
+    scroll: {vadjustment: {value: 67}}};
+rememberDroppedScroll(scrollView, droppedScrollCard);
+ok(scrollView.scrollAt === 67 &&
+   scrollToShow(scrollView.scrollAt, 100, 400, scrollView.scrollAt, scrollView.scrollAt) === 67 &&
+   scrollToShow(scrollView.scrollAt, 100, 140, scrollView.scrollAt, scrollView.scrollAt) === 40,
+   'an overflowed view remembers its manual position and restores it within the new bounds');
+const replacementScrollView = {scrollAt: 9};
+droppedScrollCard.scroll.vadjustment.value = 98;
+rememberDroppedScroll(replacementScrollView, droppedScrollCard);
+rememberDroppedScroll(null, droppedScrollCard);
+ok(scrollView.scrollAt === 67 && replacementScrollView.scrollAt === 9,
+   'a replaced or absent view does not inherit an old card position');
+const pendingScrollView = {scrollAt: 23};
+rememberDroppedScroll(pendingScrollView, {view: pendingScrollView, scrolled: false, scroll: null});
+ok(pendingScrollView.scrollAt === 23,
+   'a card removed before scroll restoration keeps the previous saved position');
 ok(parseResponse({summary: '1. x', response: {mode: 'ack', options: []}}).mode === 'ack',
    'an explicit ack is what the engine sent, not a derived shape');
 ok(parseResponse({summary: 'legacy prose', response: {mode: 'text', options: []},

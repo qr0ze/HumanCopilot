@@ -1188,6 +1188,13 @@ export function scrollToShow(value, page, upper, top, bottom) {
     return Math.max(0, Math.min(next, upper - page));
 }
 
+// A temporarily unplaced card may come back with the same view. Keep its
+// last displayed offset, but never lend that position to a replacement view.
+export function rememberDroppedScroll(view, card) {
+    if (view && card.view === view && card.scrolled)
+        view.scrollAt = card.scroll.vadjustment.value;
+}
+
 // ---- targeting (2026-09-04, hcop-453). A request whose ▶ step carries
 // "@{Window · region}" is anchored to THAT window: its card is placed
 // beside it and its frame follows it. Resolution distinguishes exactly one

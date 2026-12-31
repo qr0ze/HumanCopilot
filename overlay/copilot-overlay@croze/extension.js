@@ -106,7 +106,7 @@ import {parseSteps, markNext, markFail, undoLast, currentStep, allResolved,
         targetExpired, targetErrorAnswer, placeNearTarget, stackCards,
         canonicalTargetVector, advanceGeometry, remoteLeaseActive,
         TARGET_GRACE_S, cardBadge, choiceAnswer, choiceDisplayText, choiceNeedsScroll,
-        scrollToShow,
+        scrollToShow, rememberDroppedScroll,
         answeredRequestIds, callerProcessState, requestExpired,
         monitorEventRescans, ExpiryBackoff, StatusWriter}
     from './lib.js';
@@ -1012,7 +1012,10 @@ export default class CopilotOverlayExtension extends Extension {
         }
         for (const id of [...this._cards.keys()]) {
             if (!drawn.has(id)) {
-                this._cards.get(id).box.destroy();
+                const card = this._cards.get(id);
+                const view = plans.has(id) ? this._views.get(id) : null;
+                rememberDroppedScroll(view, card);
+                card.box.destroy();
                 this._cards.delete(id);
             }
         }
@@ -1510,7 +1513,7 @@ export default class CopilotOverlayExtension extends Extension {
                 Main.layoutManager.addTopChrome(built.box);
                 built.box.set_height(plan.maxH);
             }
-            card = {box: built.box, header: built.header, scroll: built.scroll, key};
+            card = {box: built.box, header: built.header, scroll: built.scroll, key, view: v};
             this._cards.set(v.id, card);
             if (card.scroll)
                 this._restoreScroll(v, plan, card, built.focus);
