@@ -106,7 +106,7 @@ import {parseSteps, markNext, markFail, undoLast, currentStep, allResolved,
         targetExpired, targetErrorAnswer, placeNearTarget, stackCards,
         canonicalTargetVector, advanceGeometry, remoteLeaseActive,
         TARGET_GRACE_S, cardBadge, choiceAnswer, choiceDisplayText, choiceNeedsScroll,
-        scrollToShow, rememberDroppedScroll,
+        scrollToShow, rememberDroppedScroll, rememberChoiceScroll, restoreChoiceScroll,
         answeredRequestIds, callerProcessState, requestExpired,
         monitorEventRescans, ExpiryBackoff, StatusWriter}
     from './lib.js';
@@ -1015,6 +1015,7 @@ export default class CopilotOverlayExtension extends Extension {
                 const card = this._cards.get(id);
                 const view = plans.has(id) ? this._views.get(id) : null;
                 rememberDroppedScroll(view, card);
+                rememberChoiceScroll(view, card);
                 card.box.destroy();
                 this._cards.delete(id);
             }
@@ -1496,6 +1497,7 @@ export default class CopilotOverlayExtension extends Extension {
         if (card && card.key !== key) {
             if (card.scrolled)
                 v.scrollAt = card.scroll.vadjustment.value;
+            rememberChoiceScroll(v, card);
             card.box.destroy();
             card = null;
             this._cards.delete(v.id);
@@ -1513,10 +1515,13 @@ export default class CopilotOverlayExtension extends Extension {
                 Main.layoutManager.addTopChrome(built.box);
                 built.box.set_height(plan.maxH);
             }
-            card = {box: built.box, header: built.header, scroll: built.scroll, key, view: v};
+            card = {box: built.box, header: built.header, scroll: built.scroll,
+                    choiceScroll: built.choiceScroll, key, view: v};
             this._cards.set(v.id, card);
             if (card.scroll)
                 this._restoreScroll(v, plan, card, built.focus);
+            if (card.choiceScroll)
+                this._restoreChoiceScroll(v, card, built.selectedChoice);
         }
         card.box.set_position(plan.rect.x, plan.rect.y);
         // the countdown rides the header label without a rebuild
@@ -1541,6 +1546,16 @@ export default class CopilotOverlayExtension extends Extension {
             const bottom = moved && focus.length
                 ? focus[focus.length - 1].get_allocation_box().y2 : from;
             adj.value = scrollToShow(from, adj.page_size, adj.upper, top, bottom);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _restoreChoiceScroll(v, card, row) {
+        const selection = v.sel;
+        global.compositor.get_laters().add(Meta.LaterType.IDLE, () => {
+            if (this._cards?.get(v.id) !== card || this._views?.get(v.id) !== v)
+                return GLib.SOURCE_REMOVE;
+            restoreChoiceScroll(v, card, selection, row);
             return GLib.SOURCE_REMOVE;
         });
     }
@@ -1626,6 +1641,7 @@ export default class CopilotOverlayExtension extends Extension {
             orientation: Clutter.Orientation.VERTICAL, x_expand: true,
         }) : box;
         const focus = [];              // the rows a scrolled card keeps in view
+        let choiceScroll = null, selectedChoice = null;
 
         // intro is capped so a long preamble can't push the checklist off the
         // screen — but the cut is SHOWN, never silent: a dropped line could be
@@ -1673,11 +1689,14 @@ export default class CopilotOverlayExtension extends Extension {
                 });
                 row.set_x_expand(true);
                 optionBox.add_child(row);
-                if (sel)
+                if (sel) {
                     focus.push(row);
+                    if (!scrolls)
+                        selectedChoice = row;
+                }
             });
             if (v.options.length && !scrolls) {
-                body.add_child(new St.ScrollView({
+                choiceScroll = new St.ScrollView({
                     child: optionBox,
                     hscrollbar_policy: St.PolicyType.NEVER,
                     vscrollbar_policy: St.PolicyType.AUTOMATIC,
@@ -1685,7 +1704,8 @@ export default class CopilotOverlayExtension extends Extension {
                     enable_mouse_scrolling: true,
                     x_expand: true,
                     style: `max-height: ${CHOICE_VIEW_H}px;`,
-                }));
+                });
+                body.add_child(choiceScroll);
             }
             if (!scrolls && choiceNeedsScroll(v.options))
                 body.add_child(this._label(
@@ -1817,7 +1837,7 @@ export default class CopilotOverlayExtension extends Extension {
         }
         // an open note entry is what the operator types into: show that first
         const typing = focus.filter(row => row === this._entry);
-        return {box, header, scroll, focus: typing.length ? typing : focus};
+        return {box, header, scroll, choiceScroll, selectedChoice, focus: typing.length ? typing : focus};
     }
 
     _noteEntry(v, step) {

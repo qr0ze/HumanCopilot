@@ -1195,6 +1195,26 @@ export function rememberDroppedScroll(view, card) {
         view.scrollAt = card.scroll.vadjustment.value;
 }
 
+// The choice list has its own viewport when the whole card fits. Its offset
+// must not be inherited from the full-card scroll or a different view.
+export function rememberChoiceScroll(view, card) {
+    if (view && card.view === view && card.choiceScrolled)
+        view.choiceScrollAt = card.choiceScroll.vadjustment.value;
+}
+
+export function restoreChoiceScroll(view, card, selection, row) {
+    if (!view || card.view !== view || view.sel !== selection || !card.choiceScroll)
+        return;
+    const from = view.choiceScrollAt || 0;
+    const bounds = view.choiceScrollSelection !== selection && row
+        ? row.get_allocation_box() : null;
+    const adj = card.choiceScroll.vadjustment;
+    adj.value = scrollToShow(from, adj.page_size, adj.upper,
+                            bounds ? bounds.y1 : from, bounds ? bounds.y2 : from);
+    view.choiceScrollSelection = selection;
+    card.choiceScrolled = true;
+}
+
 // ---- targeting (2026-09-04, hcop-453). A request whose ▶ step carries
 // "@{Window · region}" is anchored to THAT window: its card is placed
 // beside it and its frame follows it. Resolution distinguishes exactly one

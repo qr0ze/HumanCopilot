@@ -15,7 +15,8 @@ import {parseSteps, markNext, markFail, undoLast, currentStep, allResolved,
         monitorPhysicalRect, canonicalTarget, canonicalTargetVector,
         advanceGeometry, remoteLeaseActive,
         placeNearTarget, stackCards, TARGET_GRACE_S, modeHint,
-        choiceAnswer, choiceDisplayText, choiceNeedsScroll, scrollToShow, rememberDroppedScroll, answeredRequestIds,
+        choiceAnswer, choiceDisplayText, choiceNeedsScroll, scrollToShow, rememberDroppedScroll,
+        rememberChoiceScroll, restoreChoiceScroll, answeredRequestIds,
         procStatIdentity, callerProcessState, CALLER_PROCESS_SCHEMA,
         requestExpired, monitorEventRescans, ExpiryBackoff, StatusWriter}
     from '../overlay/copilot-overlay@croze/lib.js';
@@ -1224,6 +1225,60 @@ const pendingScrollView = {scrollAt: 23};
 rememberDroppedScroll(pendingScrollView, {view: pendingScrollView, scrolled: false, scroll: null});
 ok(pendingScrollView.scrollAt === 23,
    'a card removed before scroll restoration keeps the previous saved position');
+
+// Short overall card, long choice viewport: a selection moves within only
+// that viewport, while a later same-selection rebuild keeps manual scrolling.
+const choiceViewState = {sel: 11, choiceScrollAt: 250, choiceScrollSelection: 10, scrollAt: 17};
+const choiceViewport = (view, upper = 600) => ({
+    view, choiceScroll: {vadjustment: {value: 0, page_size: 260, upper}},
+});
+let choiceCard = choiceViewport(choiceViewState);
+let choiceBoundsReads = 0;
+restoreChoiceScroll(choiceViewState, choiceCard, 11, {
+    get_allocation_box() { choiceBoundsReads++; return {y1: 550, y2: 600}; },
+});
+ok(choiceCard.choiceScroll.vadjustment.value === 340 && choiceCard.choiceScrolled &&
+   choiceViewState.choiceScrollSelection === 11 && choiceViewState.scrollAt === 17 &&
+   choiceBoundsReads === 1,
+   'a changed lower choice is brought into its own viewport only');
+rememberChoiceScroll(choiceViewState, choiceCard);
+choiceViewState.sel = 0;
+choiceCard = choiceViewport(choiceViewState);
+restoreChoiceScroll(choiceViewState, choiceCard, 0, {get_allocation_box: () => ({y1: 0, y2: 50})});
+ok(choiceCard.choiceScroll.vadjustment.value === 0 && choiceViewState.choiceScrollSelection === 0,
+   'wrapping to the first choice returns its viewport to the top');
+choiceCard.choiceScroll.vadjustment.value = 120;
+rememberChoiceScroll(choiceViewState, choiceCard);
+choiceCard = choiceViewport(choiceViewState, 300);
+restoreChoiceScroll(choiceViewState, choiceCard, 0, {
+    get_allocation_box() { throw Error('unchanged selection must not follow a row'); },
+});
+ok(choiceViewState.choiceScrollAt === 120 && choiceCard.choiceScroll.vadjustment.value === 40 &&
+   choiceViewState.scrollAt === 17,
+   'a same-choice rebuild preserves manual offset within new bounds');
+const smallChoiceView = {sel: 1, scrollAt: 19};
+const smallChoiceCard = choiceViewport(smallChoiceView, 100);
+restoreChoiceScroll(smallChoiceView, smallChoiceCard, 1, {get_allocation_box: () => ({y1: 50, y2: 100})});
+ok(smallChoiceCard.choiceScroll.vadjustment.value === 0 && smallChoiceView.scrollAt === 19,
+   'a short choice list stays at zero without touching the full-card offset');
+const staleChoiceView = {sel: 2, choiceScrollAt: 23, choiceScrollSelection: 1, scrollAt: 29};
+const staleChoiceCard = choiceViewport(staleChoiceView);
+const noChoiceRow = {get_allocation_box() { throw Error('not a current choice row'); }};
+rememberChoiceScroll(staleChoiceView, staleChoiceCard); // not laid out yet
+restoreChoiceScroll(staleChoiceView, staleChoiceCard, 1, noChoiceRow); // stale selection
+const otherChoiceView = {sel: 2, choiceScrollAt: 31};
+rememberChoiceScroll(otherChoiceView, choiceCard);
+restoreChoiceScroll(otherChoiceView, staleChoiceCard, 2, noChoiceRow);
+rememberChoiceScroll(null, choiceCard);
+ok(staleChoiceView.choiceScrollAt === 23 && staleChoiceView.choiceScrollSelection === 1 &&
+   staleChoiceCard.choiceScroll.vadjustment.value === 0 && !staleChoiceCard.choiceScrolled &&
+   otherChoiceView.choiceScrollAt === 31 && staleChoiceView.scrollAt === 29,
+   'pending, replaced, absent and stale selection actors cannot lend choice scroll state');
+const noSelectedChoice = {sel: -1, choiceScrollAt: 70, choiceScrollSelection: 1, scrollAt: 35};
+const noSelectedCard = choiceViewport(noSelectedChoice);
+restoreChoiceScroll(noSelectedChoice, noSelectedCard, -1, null);
+ok(noSelectedCard.choiceScroll.vadjustment.value === 70 && noSelectedChoice.scrollAt === 35,
+   'no selected choice restores its viewport without following an outside actor');
 ok(parseResponse({summary: '1. x', response: {mode: 'ack', options: []}}).mode === 'ack',
    'an explicit ack is what the engine sent, not a derived shape');
 ok(parseResponse({summary: 'legacy prose', response: {mode: 'text', options: []},
