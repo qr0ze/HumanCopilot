@@ -642,16 +642,15 @@ def checklist_answer(req, report):
         token = match.group(2).lower().replace("-", " ")
         verdict = ("not-done" if token == "not done" else
                    "failed" if token.startswith("fail") else "done")
-        if 1 <= number <= len(specs) and isinstance(specs[number - 1], dict):
-            step_id = specs[number - 1].get("id")
-        else:
-            # Preserve bad cardinality for the server's typed unknown-step
-            # rejection; never silently remap it to a real step.
-            step_id = f"step-{number:03d}"
+        if not (1 <= number <= len(specs) and isinstance(specs[number - 1], dict)):
+            return None
+        step_id = specs[number - 1].get("id")
         rows.append({"id": step_id, "verdict": verdict,
                      "note": (match.group(3) or "").strip()})
-    if not rows or any(not isinstance(row.get("id"), str) or not row["id"]
-                       for row in rows):
+    # A partial, repeated or reordered report can't earn a receipt. It still
+    # goes out as the prose the operator typed instead of being refused.
+    if [row["id"] for row in rows] != [
+            spec.get("id") if isinstance(spec, dict) else None for spec in specs]:
         return None
     return {
         "schema": "human-copilot.checklist-answer/v1",
@@ -1430,6 +1429,7 @@ class CopilotApp(TuiApp):
         mode, options = resp["mode"], resp["options"]
         sel = min(max(-1, draft.get("sel", -1)), len(options) - 1)
         sv = ScrollView()
+        sv.offset = sys.maxsize         # open at the top; render() clamps
         summary = req.get("summary", "")
         lines_by_width = {}
         images = draft.setdefault("images", [])   # [{mime, b64, size, fp}]
@@ -1607,7 +1607,8 @@ class CopilotApp(TuiApp):
                 if mode == "choice" and options:
                     # the option list owns the navigation keys in this mode:
                     # ↑↓ and digits move the selection, Enter or ^D sends it,
-                    # and anything printable still reaches the note editor
+                    # and anything printable still reaches the note editor. Once
+                    # there is a note, digits belong to it.
                     def send_choice():
                         o = options[sel] if sel >= 0 else None
                         if o is None and not ed.text().strip():
@@ -1633,7 +1634,8 @@ class CopilotApp(TuiApp):
                         if outcome is not None:
                             return outcome
                         continue
-                    if kind == "ch" and val.isdigit() and 1 <= int(val) <= len(options):
+                    if (kind == "ch" and val in tuple("123456789")
+                            and int(val) <= len(options) and not ed.text()):
                         sel = int(val) - 1
                         draft["sel"] = sel
                         continue

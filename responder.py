@@ -43,6 +43,7 @@ REMOTE_EXACT_FORMAT = "remote-exact/v1"
 REMOTE_RESPONSE_SCHEMA = "human-copilot.remote-response/v1"
 
 MAX_COMMAND_BYTES = 256 * 1024
+MAX_LOCAL_COMMAND_BYTES = 64 * 1024 * 1024   # the overlay's answers carry base64 images
 MAX_STATE_BYTES = 1024 * 1024
 MAX_NOTE_CHARS = 16 * 1024
 MAX_TEXT_CHARS = 64 * 1024
@@ -1942,10 +1943,10 @@ def _stdio(spool, one_shot=False):
     responder = Responder(spool)
     source = sys.stdin.buffer
     while True:
-        raw = source.readline(MAX_COMMAND_BYTES + 2)
+        raw = source.readline(MAX_LOCAL_COMMAND_BYTES + 2)
         if not raw:
             return 0
-        if len(raw) > MAX_COMMAND_BYTES or not raw.endswith(b"\n"):
+        if len(raw) > MAX_LOCAL_COMMAND_BYTES or not raw.endswith(b"\n"):
             while raw and not raw.endswith(b"\n"):
                 raw = source.readline(MAX_COMMAND_BYTES + 2)
             result = _result(False, "malformed", detail="command line too large")
@@ -1954,6 +1955,9 @@ def _stdio(spool, one_shot=False):
                 command = json.loads(raw)
                 if not isinstance(command, dict):
                     raise AdapterError("malformed", "command must be an object")
+                if (len(raw) > MAX_COMMAND_BYTES and command.get("op") not in
+                        ("submit-local", "submit-system")):
+                    raise AdapterError("malformed", "command line too large")
                 if _contains_capture_field(command) and command.get("op") not in (
                         "submit-local", "submit-system"):
                     raise AdapterError("malformed", "capture fields forbidden")

@@ -1967,6 +1967,8 @@ def hold_palette(inst, spool):
 
 _CANCELLED = set()                 # JSON-RPC ids of cancelled tools/call requests
 _CANCELLED_LOCK = threading.Lock()
+_CLIENT_GONE = threading.Event()   # the agent session ended; every wait is over
+CALL_THREAD = "human-copilot-call"
 
 class FeedbackError:
     """Content that must leave the call as isError: True (hcop-453): an
@@ -2241,13 +2243,20 @@ def run_feedback(summary, timeout_s, rpc_id, response=None):
     terminal_recorded = False
     preserve_answer = False
     try:
-        while time.time() < deadline:
+        expiring = False
+        while True:
+            if time.time() >= deadline:
+                # Retire the request under the spool lock, then look once more:
+                # an answer committed before the deadline must still arrive.
+                responder.Responder(spool).expire(
+                    req_id, request.get("request_revision"))
+                expiring = True
             if not capability_enabled():
                 terminal_event = "cancelled"
                 terminal_detail = "capability revoked while waiting"
                 return disabled_feedback_error("revoked-while-waiting")
             with _CANCELLED_LOCK:
-                if rpc_id in _CANCELLED:
+                if rpc_id in _CANCELLED or _CLIENT_GONE.is_set():
                     terminal_event = "cancelled"
                     terminal_detail = "caller cancelled"
                     return [{"type": "text",
@@ -2336,6 +2345,8 @@ def run_feedback(summary, timeout_s, rpc_id, response=None):
                             sys.stderr.write("[human-copilot] checklist receipt "
                                              f"unavailable: {error}\n")
                 return FeedbackResult(content, structured)
+            if expiring:
+                break
             now_mono = time.monotonic()
             if now_mono >= next_surface_check:
                 ensure_surface()
@@ -2507,8 +2518,12 @@ _OUT_LOCK = threading.Lock()
 
 def send(msg):
     with _OUT_LOCK:
-        sys.stdout.write(json.dumps(msg, separators=(",", ":")) + "\n")
-        sys.stdout.flush()
+        try:
+            sys.stdout.write(json.dumps(msg, separators=(",", ":")) + "\n")
+            sys.stdout.flush()
+        except BrokenPipeError:
+            if not _CLIENT_GONE.is_set():
+                raise
 
 def send_result(rpc_id, result):
     send({"jsonrpc": "2.0", "id": rpc_id, "result": result})
@@ -2736,28 +2751,43 @@ def valid_rpc_message(msg):
     # reply has no owner. Only notifications are dispatched without an id.
     return has_id or msg["method"].startswith("notifications/")
 
+def _withdraw_open_calls():
+    """End every wait so no question stays up for an agent that has exited."""
+    _CLIENT_GONE.set()
+    deadline = time.monotonic() + 3
+    for worker in threading.enumerate():
+        if worker.name == CALL_THREAD:
+            worker.join(max(0, deadline - time.monotonic()))
+
+def _terminated(signum, _frame):
+    raise SystemExit(128 + signum)
+
 def main():
     # SIGUSR1 wakes current binaries; its default action terminates a resident
     # pre-revocation binary, making upgrade-time OFF fail closed too.
     signal.signal(toggle.CONTROL_SIGNAL, _control_signal)
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            msg = json.loads(line)
-        except (ValueError, RecursionError):
-            send_error(None, -32700, "invalid JSON")
-            continue
-        if not valid_rpc_message(msg):
-            continue
-        if msg.get("method") == "tools/call":
-            threading.Thread(target=handle_tools_call,
-                             args=(msg.get("id"), msg.get("params")),
-                             daemon=True).start()
-        else:
-            handle(msg)
-    # stdin closed: the client is gone; in-flight waits die with the process.
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, _terminated)
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except (ValueError, RecursionError):
+                send_error(None, -32700, "invalid JSON")
+                continue
+            if not valid_rpc_message(msg):
+                continue
+            if msg.get("method") == "tools/call":
+                threading.Thread(target=handle_tools_call,
+                                 args=(msg.get("id"), msg.get("params")),
+                                 name=CALL_THREAD, daemon=True).start()
+            else:
+                handle(msg)
+    finally:
+        _withdraw_open_calls()
 
 if __name__ == "__main__":
     main()

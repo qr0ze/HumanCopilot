@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic transaction tests for the transport-neutral responder."""
 
+import base64
 import json
 import multiprocessing
 import contextlib
@@ -12,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -975,6 +977,32 @@ class ResponderTests(unittest.TestCase):
             text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
         self.assertEqual(len(proc.stdout.splitlines()), 1)
         self.assertEqual(json.loads(proc.stdout)["event"]["type"], "malformed")
+
+    def test_overlay_answer_with_a_large_image_commits(self):
+        # The one-shot process uses the real clock, unlike self.now.
+        request = self.request(mode="text", created=time.time(),
+                               deadline=time.time() + 60)
+        shot = base64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(600 * 1024)).decode()
+        answer = {"text": "see snip", "cancelled": False,
+                  "images": [{"mime": "image/png", "b64": shot}]}
+
+        def one_shot(**command):
+            proc = subprocess.run(
+                [sys.executable, os.path.join(HERE, "responder.py"),
+                 "--one-shot", "--spool", self.spool],
+                input=json.dumps({"schema": responder.COMMAND_SCHEMA,
+                                  "schema_version": 1, **command}) + "\n",
+                text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+            return json.loads(proc.stdout)
+
+        # Only an answer may be this large. Every other command keeps the bound.
+        refused = one_shot(op="release", request_id=request["id"], pad=shot)
+        self.assertEqual(refused["event"].get("detail"), "command line too large")
+        sent = one_shot(op="submit-local", request_id=request["id"],
+                        submission_id="overlay-large", answer=answer)
+        self.assertTrue(sent["ok"], sent)
+        with open(os.path.join(self.spool, "answers", request["id"] + ".json")) as stream:
+            self.assertEqual(json.load(stream)["images"], answer["images"])
 
     def orphan_prepare(self, *, boundary="after-prepare", mode="text", verdict="pass", deadline=None, answer_override=None):
         request = self.request(mode=mode, deadline=deadline)
