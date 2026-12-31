@@ -600,6 +600,44 @@ def pass_choice_objection():
         p.terminate(); p.wait(timeout=5)
     print("  ok: typed objection preserved without invented first choice")
 
+def pass_choice_digits():
+    """A number inside a typed reply is text, never a pick; odd digits are safe."""
+    tmp = tempfile.mkdtemp(prefix="hc-digits-")
+    spool = spool_with_request(tmp, "digits", "Wipe the disk now?")
+    path = os.path.join(spool, "requests", "digits.json")
+    with open(path) as stream:
+        request = json.load(stream)
+    request["response"] = {"mode": "choice", "options": [
+        {"value": "keep", "label": "Keep it"}, {"value": "wipe", "label": "Wipe it"}]}
+    with open(path, "w") as stream:
+        json.dump(request, stream)
+    p, m = start(spool, {})
+    try:
+        expect(m, "2. Wipe it", absent=("▶  2.",), what="digits: options drawn")
+        os.write(m, "wait 2 days first, 10 m² left\r".encode())
+        with open(wait_file(os.path.join(spool, "answers", "digits.json"))) as stream:
+            answer = json.load(stream)
+        assert "choice" not in answer, answer
+        assert answer["text"] == "wait 2 days first, 10 m² left", answer
+        assert p.poll() is None, "a superscript digit ended copilot-tui"
+    finally:
+        p.terminate(); p.wait(timeout=5)
+    print("  ok: digits inside a typed reply stay text and never pick an option")
+
+def pass_long_opens_at_top():
+    """A checklist taller than the window opens on its first line."""
+    tmp = tempfile.mkdtemp(prefix="hc-long-")
+    steps = "\n".join(f"{n}. Open panel {n} and flip switch {n} → light {n} turns green"
+                      for n in range(1, 13))
+    spool = spool_with_request(tmp, "long", "Moving the mail server.\n" + steps)
+    p, m = start(spool, {"LINES": "24", "COLUMNS": "80"})
+    try:
+        expect(m, "Moving the mail server", "Open panel 1 ", absent=("Open panel 12",),
+               what="long: opens at the top")
+    finally:
+        p.terminate(); p.wait(timeout=5)
+    print("  ok: a checklist taller than the window opens on its first line")
+
 def pass_modes():
     """Pass 7 (hcop-0gj): the response contract on a real screen. A CHOICE
     request renders its options as selectable rows (digit 2 selects, Enter
@@ -699,5 +737,7 @@ if __name__ == "__main__":
     pass_idle_selfclose()
     pass_modes()
     pass_choice_objection()
+    pass_choice_digits()
+    pass_long_opens_at_top()
     pass_copy()
     print("all good")

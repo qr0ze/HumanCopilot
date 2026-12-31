@@ -4382,6 +4382,10 @@ def test_response_contract():
     ok(tui.checklist_answer(tui_req, "everything looked great") is None
        and tui.checklist_answer({"id": "old"}, "1. pass") is None,
        "free prose and old requests stay prose-only; the surface invents no receipt binding")
+    ok(all(tui.checklist_answer(tui_req, report) is None for report in (
+           "2. failed - no Save button", "1. pass\n2. pass", "1. pass\n3. pass\n2. pass",
+           "1. pass\n2. pass\n2. pass\n3. pass", "1. pass\n2. pass\n3. pass\n4. pass")),
+       "a partial, repeated or reordered report goes out as prose, never refused or signed")
 
     spool2 = tempfile.mkdtemp(prefix="hc-choice-")
     for d in ("requests", "answers"):
