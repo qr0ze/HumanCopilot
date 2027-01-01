@@ -147,6 +147,22 @@ def wrap(text, width, subsequent_indent=""):
         line = "" if word == " " else word
         while cols(indent + line) > width:       # one word wider than a line
             head = clip(line, max(2, width - cols(indent)))
+            cut = len(head)
+            if cut < len(line) and line[cut] in _NO_LINE_START:
+                start, end = cut - 1, cut + 1
+                while start > 0 and (line[start] in _NO_LINE_START or char_cols(line[start]) == 0):
+                    start -= 1
+                while end < len(line) and (line[end] in _NO_LINE_START or char_cols(line[end]) == 0):
+                    end += 1
+                # Move only a plain ASCII word boundary, with the closing
+                # cluster fitting the next line. Keep the old fallback for
+                # complex graphemes rather than introduce a break inside one.
+                boundary = line[start - 1:start + 1]
+                if (start > 0 and boundary.isascii() and boundary.isalnum()
+                        and cols(line[start:end]) <= width - cols(subsequent_indent)
+                        and all(ch.isascii() or ch in _NO_LINE_START or "\u0300" <= ch <= "\u036f"
+                                for ch in line)):
+                    head = line[:start]
             lines.append(indent + head)
             indent, line = subsequent_indent, line[len(head):]
     if line.strip():

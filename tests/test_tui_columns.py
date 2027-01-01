@@ -63,5 +63,45 @@ class ColumnTests(unittest.TestCase):
         self.assertEqual(screen.cursor, (1, 2 + 15))
         self.assertTrue(screen.rows[1].endswith("開く"))
 
+    def test_overlong_word_keeps_closing_punctuation_with_preceding_character(self):
+        for width in (11, 20, 40):
+            for indent in ("", "  "):
+                for ending in ("。", "、", "。）」", "々"):
+                    with self.subTest(width=width, indent=indent, ending=ending):
+                        prefix = "x" * (width - 1)
+                        text = prefix + "e\u0301" + ending
+                        lines = tui.wrap(text, width, subsequent_indent=indent)
+                        self.assertEqual(lines, [prefix, indent + "e\u0301" + ending])
+                        self.assertLessEqual(max(map(tui.cols, lines)), width)
+
+    def test_closing_punctuation_stays_attached_after_several_wraps(self):
+        for width in (12, 24):
+            indent = "  "
+            remaining = width - tui.cols(indent)
+            with self.subTest(width=width):
+                text = "x" * (width + remaining) + "。"
+                self.assertEqual(tui.wrap(text, width, subsequent_indent=indent), [
+                    "x" * width, indent + "x" * (remaining - 1), indent + "x。",
+                ])
+        # There is no legal boundary that keeps b and a two-column stop
+        # together in two columns. Keep the existing narrow fallback.
+        self.assertEqual(tui.wrap("ab。", 2), ["ab", "。"])
+
+    def test_complex_sequences_keep_existing_wrap_fallback(self):
+        for text, width, expected in (
+            ("🇯🇵。", 3, ["🇯🇵", "。"]),
+            ("x🇯🇵。", 4, ["x🇯🇵", "。"]),
+            ("का。", 3, ["का", "。"]),
+            ("क्ष。", 3, ["क्ष", "。"]),
+            ("क्\u200dष。", 3, ["क्\u200dष", "。"]),
+            ("กำ。", 3, ["กำ", "。"]),
+            ("கா。", 3, ["கா", "。"]),
+            ("한。", 3, ["ᄒ", "ᅡᆫ", "。"]),
+            ("a\u200db。", 3, ["a\u200db", "。"]),
+            ("x1\ufe0f\u20e3。", 3, ["x1\ufe0f\u20e3", "。"]),
+        ):
+            with self.subTest(text=text, width=width):
+                self.assertEqual(tui.wrap(text, width), expected)
+
 if __name__ == "__main__":
     unittest.main()
