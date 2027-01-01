@@ -97,6 +97,10 @@ fixture; check shortcut conflicts on your own desktop before assigning them.
 Disable the lane before changing versions. Check out a new release and rerun
 `python3 install.py`; log out/in to load updated GNOME extension code.
 
+A new release may live in a new folder. Delete the old folder, or run its
+`python3 install.py --uninstall`, then install from the new one. Saved client
+registrations move to the new folder. A command you customized is kept.
+
 ```sh
 copilot-toggle off
 gnome-extensions disable copilot-overlay@croze
