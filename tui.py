@@ -66,6 +66,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import unicodedata
 import time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -78,9 +79,79 @@ from server import (spool_dir, instance_id, instance_dir,   # ONE spool resoluti
 import palette
 import responder as responder_adapter
 import toggle
+import tuikit
 from tuikit import (BUTTON5, C, Command, ListView, Regions, ScrollView, TICK_MS,
                     TuiApp, bfmt, confirm, dur, help_modal, homely, keybar,
-                    norm_key, put, read_key, spinner, trunc)
+                    norm_key, read_key, spinner)
+
+# ---- columns. A terminal draws Chinese, Japanese and Korean characters and most
+# emoji two columns wide, and combining marks in none. Counting characters
+# instead pushes text past the edge, where curses wraps it over the next row.
+# tuikit counts characters and is a vendored copy, so these live here.
+
+def char_cols(ch):
+    if ch < "\u0300":
+        return 1
+    if unicodedata.category(ch) in ("Mn", "Me", "Cf"):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+
+def cols(text):
+    return len(text) if text.isascii() else sum(map(char_cols, text))
+
+def clip(text, width):
+    """The longest start of ``text`` that fits in ``width`` columns."""
+    used = 0
+    for i, ch in enumerate(text):
+        used += char_cols(ch)
+        if used > width:
+            return text[:i]
+    return text
+
+def trunc(text, width):
+    """Flatten newlines and clip to ``width`` columns with an ellipsis."""
+    text = (text or "").replace("\n", " ")
+    if width <= 0:
+        return ""
+    return text if cols(text) <= width else clip(text, width - 1) + "…"
+
+def put(scr, y, x, text, attr=0):
+    tuikit.put(scr, y, x, clip(text or "", scr.getmaxyx()[1] - x), attr)
+
+_NO_LINE_START = "、。，．・：；？！）］｝〕〉》」』】ー々"
+
+def wrap(text, width, subsequent_indent=""):
+    """textwrap.wrap by columns. Text written without spaces may break between
+    any two wide characters, but not before closing punctuation."""
+    if all(char_cols(ch) == 1 for ch in text):
+        return textwrap.wrap(text, width, subsequent_indent=subsequent_indent)
+    words, glue = [], False
+    for ch in " ".join(text.split()):
+        size = char_cols(ch)
+        if words and ch != " " and words[-1] != " " and (
+                size == 0 or ch in _NO_LINE_START or (size == 1 and glue)):
+            words[-1] += ch
+        else:
+            words.append(ch)
+        if size:
+            glue = size == 1 and ch != " "
+    lines, line = [], ""
+    for word in words:
+        indent = subsequent_indent if lines else ""
+        if cols(indent + line + word) <= width:
+            line += word if line or word != " " else ""
+            continue
+        if line.strip():
+            lines.append(indent + line.rstrip())
+            indent = subsequent_indent
+        line = "" if word == " " else word
+        while cols(indent + line) > width:       # one word wider than a line
+            head = clip(line, max(2, width - cols(indent)))
+            lines.append(indent + head)
+            indent, line = subsequent_indent, line[len(head):]
+    if line.strip():
+        lines.append((subsequent_indent if lines else "") + line.rstrip())
+    return lines
 
 OVERLAY_S = 5.0
 TUI_RUNTIME_REFRESH_S = 3.0
@@ -412,7 +483,7 @@ def _md_aligns(delim_cells):
     return out
 
 def _md_pad(text, w, align):
-    pad = w - len(text)
+    pad = w - cols(text)
     if pad <= 0:
         return text
     if align == "r":
@@ -429,7 +500,7 @@ def md_table(rows, aligns, width):
     ncols = max(len(r) for r in rows)
     rows = [[md_inline(c) for c in r] + [""] * (ncols - len(r)) for r in rows]
     aligns = (list(aligns) + ["l"] * ncols)[:ncols]
-    nat = [max(1, max(len(r[i]) for r in rows)) for i in range(ncols)]
+    nat = [max(1, max(cols(r[i]) for r in rows)) for i in range(ncols)]
     budget = width - (3 * ncols + 1)           # "| " + cell + " " per column
     w = list(nat)
     while sum(w) > budget:
@@ -443,7 +514,7 @@ def md_table(rows, aligns, width):
         return (l + m.join("─" * (c + 2) for c in w) + r, curses.A_DIM)
     out = [rule("┌", "┬", "┐")]
     for n, row in enumerate(rows):
-        cellw = [textwrap.wrap(row[i], w[i]) or [""] for i in range(ncols)]
+        cellw = [wrap(row[i], w[i]) or [""] for i in range(ncols)]
         for ln in range(max(len(c) for c in cellw)):
             body = " │ ".join(
                 _md_pad(cellw[i][ln] if ln < len(cellw[i]) else "",
@@ -463,8 +534,8 @@ def _md_records(rows, width):
     for row in rows[1:]:
         for i, cell in enumerate(row):
             key = head[i] if i < len(head) and head[i] else f"col {i + 1}"
-            for k, ln in enumerate(textwrap.wrap(f"{key}: {cell}", max(8, width),
-                                                 subsequent_indent="  ") or [""]):
+            for k, ln in enumerate(wrap(f"{key}: {cell}", max(8, width),
+                                        subsequent_indent="  ") or [""]):
                 out.append((ln, curses.A_BOLD if k == 0 and i == 0 else 0))
         out.append(("", 0))
     return out[:-1] if out else [(" | ".join(head), curses.A_BOLD)]
@@ -554,8 +625,8 @@ def _look_lines(indent, see, spot, width):
     """The 👁 / ⌖ lines drawn under a step (or after a table)."""
     out = []
     if see:
-        w = textwrap.wrap("👁 " + see, max(4, width - indent),
-                          subsequent_indent="  ") or [""]
+        w = wrap("👁 " + see, max(4, width - indent),
+                 subsequent_indent="  ") or [""]
         out.extend((" " * indent + ln, C.ATT | curses.A_BOLD) for ln in w)
     if spot:
         out.append((" " * indent + "⌖ " + spot_label(spot)
@@ -747,7 +818,7 @@ def md_lines(text, width):
             # a numbered step: lift "→ see" and "@{…}" out of the action so
             # they get their own highlighted lines under it
             body, see, spot = parse_look(body)
-        wrapped = textwrap.wrap(body, max(4, width - len(prefix))) or [""]
+        wrapped = wrap(body, max(4, width - cols(prefix))) or [""]
         out.append((prefix + wrapped[0], attr))
         cont = "▏ " * quote + " " * (indent + len(marker) + (1 if marker else 0))
         out.extend((cont + w, curses.A_DIM if quote else 0)
@@ -910,15 +981,22 @@ class MultiLine:
 
     def draw(self, scr, y0, x0, h, w):
         top = max(0, self.cy - h + 1)
+        cursor = 0
         for i in range(h):
             idx = top + i
             if idx >= len(self.lines):
                 break
             line = self.lines[idx]
-            off = max(0, self.cx - (w - 1)) if idx == self.cy else 0
-            put(scr, y0 + i, x0, line[off:off + w])
+            off = 0
+            if idx == self.cy:
+                col = cols(line[:self.cx])
+                while col > w - 1:         # keep the cursor inside the field
+                    col -= char_cols(line[off])
+                    off += 1
+                cursor = col
+            put(scr, y0 + i, x0, clip(line[off:], w))
         try:
-            scr.move(y0 + self.cy - top, x0 + min(self.cx, w - 1))
+            scr.move(y0 + self.cy - top, x0 + cursor)
         except curses.error:
             pass
 
@@ -1527,7 +1605,7 @@ class CopilotApp(TuiApp):
                     sum_h = max(3, min(sum_h, h - len(options) - 7))
                 summary_w = w - 4
                 if summary_w not in lines_by_width:
-                    lines_by_width[summary_w] = [(t, legible(a)) for t, a in
+                    lines_by_width[summary_w] = [(trunc(t, summary_w), legible(a)) for t, a in
                                                  md_lines(summary, summary_w)]
                 lines = lines_by_width[summary_w]
                 sv.render(scr, Regions(), 2, 2, sum_h, summary_w, lines)
@@ -1572,10 +1650,10 @@ class CopilotApp(TuiApp):
                     C.OK if att else MUTED)
                 if overlay[0] and time.time() < overlay[1]:
                     msg = " " + overlay[0] + " "
-                    ox = max(0, (w - len(msg)) // 2)
-                    put(scr, 2, ox, "▁" * len(msg), C.SPC)
+                    ox = max(0, (w - cols(msg)) // 2)
+                    put(scr, 2, ox, "▁" * cols(msg), C.SPC)
                     put(scr, 3, ox, msg, C.SPC | curses.A_REVERSE | curses.A_BOLD)
-                    put(scr, 4, ox, "▔" * len(msg), C.SPC)
+                    put(scr, 4, ox, "▔" * cols(msg), C.SPC)
                 # editor last: its scr.move() is what parks the visible cursor
                 # (choice mode already drew it — one line under its options)
                 if not (mode == "choice" and options):
