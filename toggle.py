@@ -10,10 +10,12 @@ believe the tool exists. Each client has a registration and a doctrine file:
 
 OFF stashes each registration so ON restores customized commands and
 environments exactly. A missing stash falls back to the canonical server.py
-beside this file. The same managed doctrine body is installed for both agents;
+beside this file, and so does a command naming a server.py that is gone, which
+is what a moved or replaced checkout leaves behind. The same managed doctrine body is installed for both agents;
 the OFF body explicitly says the tool is unavailable and what to do instead.
 
 Every write is tmp+rename in the target's own directory, preserving its mode.
+A symlinked config or doctrine file stays a symlink; its target is rewritten.
 The complete set is preflighted before mutation and rolled back on a failed
 write. Claude and Codex can also rewrite their config files, so the remaining
 read-modify-write race is real but milliseconds wide.
@@ -237,6 +239,9 @@ def default_codex_registration():
             'approval_mode = "approve"\n')
 
 def _atomic_write(path, text, mode=None):
+    # Renaming onto a symlink would replace the link and orphan its target, as
+    # with a CLAUDE.md kept in a dotfiles repository.
+    path = os.path.realpath(path)
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     if mode is None:
         try:
@@ -284,7 +289,7 @@ def _apply_changes(changes):
                     _atomic_write(path, old, old_mode)
                 else:
                     try:
-                        os.unlink(path)
+                        os.unlink(os.path.realpath(path))
                     except FileNotFoundError:
                         pass
             except OSError as e:
@@ -408,6 +413,77 @@ def _canonical_server_command(value):
         return False
     return os.path.realpath(os.path.abspath(os.path.expanduser(value))) == \
         os.path.realpath(os.path.join(HERE, "server.py"))
+
+def _is_checkout_server(path):
+    return os.path.basename(path) == "server.py" and all(
+        os.path.isfile(os.path.join(os.path.dirname(path), name))
+        for name in ("server.py", "toggle.py", "tui.py", "doctrine-on.md"))
+
+def _server_command(command, installing=False):
+    """The command to register in place of ``command``.
+
+    A server.py that no longer exists was left by a moved or deleted checkout
+    and becomes this one. Installing is an explicit choice of this checkout, so
+    it also takes over from another one that still exists. Any other command is
+    the operator's own and is returned unchanged.
+    """
+    if not isinstance(command, str):
+        return command
+    path = os.path.expanduser(command)
+    if (not os.path.isabs(path) or os.path.basename(path) != "server.py"
+            or _canonical_server_command(command)):
+        return command
+    if not os.path.exists(path) or (installing and _is_checkout_server(path)):
+        return os.path.join(HERE, "server.py")
+    return command
+
+def _adopt_codex_command(text, installing=False):
+    """Apply ``_server_command`` to a Codex registration's one-line command."""
+    entry = _codex_entry(_parse_codex_config(text))
+    command = entry.get("command") if isinstance(entry, dict) else None
+    wanted = _server_command(command, installing)
+    if wanted == command:
+        return text
+    lines = text.splitlines(keepends=True)
+    root = next((i for i, line in enumerate(lines)
+                 if _HC_TOML_ROOT.match(line.rstrip("\r\n"))), len(lines))
+    for i in range(root + 1, len(lines)):
+        if _ANY_TOML_TABLE.match(lines[i]):
+            break
+        match = re.match(r"""^(\s*command\s*=\s*)(?:"[^"\r\n]*"|'[^'\r\n]*')(.*)$""",
+                         lines[i].rstrip("\r\n"))
+        if match:
+            ending = "\n" if lines[i].endswith("\n") else ""
+            lines[i] = match.group(1) + json.dumps(wanted) + match.group(2) + ending
+            out = "".join(lines)
+            if _codex_entry(_parse_codex_config(out)).get("command") == wanted:
+                return out
+            break
+    raise ValueError(f"the Codex registration names a missing {command}; "
+                     f"set its command to {wanted}")
+
+def stash_changes_for_install():
+    """Point stashed registrations of another checkout at this one."""
+    changes = []
+    try:
+        with open(stash_path()) as source:
+            entry = json.load(source)
+    except (OSError, ValueError):
+        entry = None
+    if isinstance(entry, dict):
+        wanted = _server_command(entry.get("command"), installing=True)
+        if wanted != entry.get("command"):
+            entry["command"] = wanted
+            changes.append((stash_path(), json.dumps(entry, indent=2), 0o600))
+    try:
+        with open(codex_stash_path()) as source:
+            text = source.read()
+        adopted = _adopt_codex_command(text, installing=True)
+        if adopted != text:
+            changes.append((codex_stash_path(), adopted, 0o600))
+    except (OSError, ValueError):
+        pass                      # ON ignores an unreadable stash as well
+    return changes
 
 def _connection_generation_args(args, generation):
     """Return canonical server args with exactly one fresh connection marker."""
@@ -1949,10 +2025,19 @@ def _client_changes(on, connection_generation=None):
                 entry = json.load(source)
         except (OSError, ValueError):
             pass
+        if isinstance(entry, dict):
+            entry["command"] = _server_command(entry.get("command"))
         _rotate_claude_connection(entry, connection_generation)
         servers[SERVER_NAME] = entry
         changes.append((cj, json.dumps(cfg, indent=2), 0o600))
         labels.append("claude registered")
+    elif on and isinstance(servers[SERVER_NAME], dict) and _server_command(
+            servers[SERVER_NAME].get("command")) != servers[SERVER_NAME].get("command"):
+        entry = servers[SERVER_NAME]
+        entry["command"] = _server_command(entry["command"])
+        _rotate_claude_connection(entry, connection_generation)
+        changes.append((cj, json.dumps(cfg, indent=2), 0o600))
+        labels.append("claude moved to this checkout")
     elif not on and SERVER_NAME in servers:
         entry = servers.pop(SERVER_NAME)
         changes.append((stash_path(), json.dumps(entry, indent=2), 0o600))
@@ -1968,7 +2053,7 @@ def _client_changes(on, connection_generation=None):
                     candidate = source.read()
                 if _codex_entry(_parse_codex_config(
                         candidate, codex_stash_path())) is not None:
-                    registration = candidate
+                    registration = _adopt_codex_command(candidate)
             except (OSError, ValueError):
                 pass
             new_codex = _enable_codex_registration(
@@ -1978,7 +2063,8 @@ def _client_changes(on, connection_generation=None):
             changes.append((cc, new_codex, 0o600))
             labels.append("codex registered")
         else:
-            new_codex = _enable_codex_registration(codex_text)
+            new_codex = _enable_codex_registration(
+                _adopt_codex_command(codex_text))
             new_codex = _rotate_codex_connection(
                 new_codex, connection_generation)
             if new_codex != codex_text:
