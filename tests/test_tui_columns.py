@@ -103,5 +103,62 @@ class ColumnTests(unittest.TestCase):
             with self.subTest(text=text, width=width):
                 self.assertEqual(tui.wrap(text, width), expected)
 
+    def test_put_preserves_complete_text_that_fits_by_columns(self):
+        for width, text, expected in (
+            (1, "e\u0301x", "e\u0301"),
+            (2, "e\u0301x", "e\u0301x"),
+            (2, "界\u0301x", "界\u0301"),
+            (3, "界\u0301x", "界\u0301x"),
+            (4, "e\u0301" * 4 + "x", "e\u0301" * 4),
+            (3, "abcd", "abc"),
+            (3, "ab界", "ab"),
+        ):
+            with self.subTest(width=width, text=text):
+                screen = Screen(3, width + 1)
+                tui.put(screen, 1, 1, text)
+                self.assertEqual(screen.rows[1], expected)
+
+    def test_editor_draw_keeps_the_columns_before_its_cursor(self):
+        text = "e\u0301" * 6
+        editor, screen = tui.MultiLine(), Screen(3, 10)
+        for ch in text:
+            self.assertTrue(editor.key("ch", ch))
+        editor.draw(screen, 1, 2, 1, 7)
+        self.assertEqual(screen.rows[1], text)
+        self.assertEqual(screen.cursor, (1, 8))
+
+    def test_put_keeps_safe_translation_bounds_attributes_and_error_policy(self):
+        class Recorder:
+            def __init__(self, failure=None):
+                self.failure, self.calls = failure, []
+
+            def getmaxyx(self):
+                return 2, 4
+
+            def addstr(self, y, x, text, attr):
+                self.calls.append((y, x, text, attr))
+                if self.failure is not None:
+                    raise self.failure
+
+        screen = Recorder()
+        for y, x, text in ((-1, 0, "x"), (2, 0, "x"), (0, 4, "x"),
+                           (0, 0, ""), (0, 0, None)):
+            tui.put(screen, y, x, text, 7)
+        self.assertEqual(screen.calls, [])
+        tui.put(screen, 0, 0, "\x00\t\x1b\x7f", 7)
+        tui.put(screen, 1, -1, "abc", 9)
+        self.assertEqual(screen.calls, [(0, 0, "· ··", 7), (1, -1, "abc", 9)])
+        for error in (tui.curses.error("fixture"), ValueError("fixture")):
+            screen = Recorder(error)
+            tui.put(screen, 0, 0, "abc", 7)
+            self.assertEqual(screen.calls, [(0, 0, "abc", 7)])
+        other = RuntimeError("fixture")
+        screen = Recorder(other)
+        with self.assertRaises(RuntimeError) as caught:
+            tui.put(screen, 0, 0, "abc", 7)
+        self.assertIs(caught.exception, other)
+        self.assertEqual(screen.calls, [(0, 0, "abc", 7)])
+
+
 if __name__ == "__main__":
     unittest.main()

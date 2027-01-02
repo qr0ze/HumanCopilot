@@ -116,7 +116,18 @@ def trunc(text, width):
     return text if cols(text) <= width else clip(text, width - 1) + "…"
 
 def put(scr, y, x, text, attr=0):
-    tuikit.put(scr, y, x, clip(text or "", scr.getmaxyx()[1] - x), attr)
+    h, w = scr.getmaxyx()
+    if y < 0 or y >= h or x >= w:
+        return
+    # clip already fits terminal columns; the vendored put would clip
+    # again by codepoint count and lose fitting combining characters.
+    s = clip(text or "", w - x).translate(tuikit._SAFE)
+    if not s:
+        return
+    try:
+        scr.addstr(y, x, s, attr)
+    except (curses.error, ValueError):
+        pass
 
 _NO_LINE_START = "、。，．・：；？！）］｝〕〉》」』】ー々"
 
