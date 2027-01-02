@@ -8,3 +8,4 @@ __pycache__/
 *.pem
 spool/
 overlay/*/schemas/gschemas.compiled
+client/dist/

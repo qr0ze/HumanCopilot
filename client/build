@@ -1,0 +1,19 @@
+#!/bin/sh
+# Build reproducible static release binaries into client/dist.
+# Usage: client/build [GOARCH...]   (default: amd64 arm64)   GO selects the toolchain.
+# The pinned Go version must match, so the printed digests can be reproduced.
+set -eu
+cd "$(dirname "$0")"
+GO=${GO:-go}
+want=go1.27.5
+have=$("$GO" env GOVERSION)
+[ "$have" = "$want" ] || { echo "build needs $want, found $have" >&2; exit 1; }
+mkdir -p dist
+for arch in "${@:-amd64 arm64}"; do
+    for one in $arch; do
+        CGO_ENABLED=0 GOOS=linux GOARCH=$one GOFLAGS= GOTOOLCHAIN=local GOAMD64=v1 GOARM64=v8.0 \
+            "$GO" build -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "dist/human-copilot-linux-$one" .
+    done
+done
+cd dist
+sha256sum human-copilot-linux-*

@@ -48,6 +48,20 @@ those tools are not included or required for this MCP server. Adapt both
 Restart agent sessions after registration changes; existing sessions may retain
 old tool descriptions. `copilot-toggle state` reports the connection boundary.
 
+## Contained and remote agents
+
+[`client/`](client) is one static Linux binary for agents that run in a container, VM or sandbox.
+It offers the same `interactive_feedback` tool and sends requests to the human over desktop calls, a
+command, HTTP with an optional HTTP or SOCKS proxy, a socket or a shared folder.
+[Client transports](docs/transports.md) has the settings and the protocol for other products.
+
+```sh
+client/build                       # needs the Go version it names, no other dependency
+install -Dm755 client/dist/human-copilot-linux-amd64 ~/.local/bin/human-copilot
+human-copilot check                # after writing config.json
+human-copilot register             # Claude Code and Codex
+```
+
 ## Use
 
 Ask your MCP client to call `human-copilot.interactive_feedback` when a human
